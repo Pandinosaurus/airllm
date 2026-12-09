@@ -6,7 +6,7 @@
 [**Example notebooks**](#example-python-notebook) | 
 [**FAQ**](#faq)
 
-**AirLLM** optimizes inference memory usage, allowing 70B large language models to run inference on a single 4GB GPU card without quantization, distillation and pruning. And you can run **405B Llama3.1** on **8GB vram** now.
+**AirLLM** dramatically reduces inference memory usage, letting 70B large language models run on a single 4GB GPU card — without quantization, distillation, or pruning. You can even run **Kimi K3 (2.8T)** — the largest open-source model released to date — on **under 4GB**, **Qwen3.8-Flash-Next (125B)** on **6GB**, and **DeepSeek-V3 (671B)** on **~12GB**. We now also support training huge models on small VRAM: **Qwen3.8-Flash-Next (125B)** under **6GB**.
 
 <a href="https://github.com/lyogavin/airllm/stargazers">![GitHub Repo stars](https://img.shields.io/github/stars/lyogavin/airllm?style=social)</a>
 [![Downloads](https://static.pepy.tech/personalized-badge/airllm?period=total&units=international_system&left_color=grey&right_color=blue&left_text=downloads)](https://pepy.tech/project/airllm)
@@ -28,9 +28,17 @@
 
 * [Best AI Facial Expression Editor](https://crazyfaceai.com)
 
-* [Bloome — build & run AI agent teams in the cloud, zero setup](https://bloome.im/login?ref=G6BYnov0)
-
 ## Updates
+[2026/09] **Training** support: stream frozen weights one layer at a time and keep adapters on the GPU. **Qwen3.8-Flash-Next (125B)** trains under **6GB** (RTX 3060 Ti); **Qwen3.8-27B** trains in **~2GB** at seq 512. See [Training](#training).
+
+[2026/08] **Qwen3.8-Flash-Next** support: Qwen's 125B MoE flagship (`Qwen4ExpForConditionalGeneration`) with a ~51B n-gram embedding runs in **5.95GB** of VRAM, measured end to end on one RTX 4090. The n-gram table is file-mapped on the host (a 64GB machine is enough); decoder layers stream. Needs a `transformers` build with in-tree `qwen4_exp` (`pip install git+https://github.com/huggingface/transformers.git` today) and ~360GB of checkpoint disk (`delete_original=True` reclaims the originals after the split).
+
+[2026/08] **Qwen3.8-27B** support: Qwen's new dense VL (Gated DeltaNet + Gated Attention, native vision) runs in **3.33GB** of VRAM, measured end to end on one RTX 3090. Needs `transformers` 5.8+.
+
+[2026/07] **Kimi K3 (2.8T)** support: the largest open-source model runs on a single card in **3.72GB** of VRAM, measured end to end on one RTX 6000 Ada. Per-expert streaming loads only the experts a token actually routes to. K3 brings three requirements of its own: `pip install compressed-tensors flash-attn` (its model code mandates flash attention regardless of what you request), a CUDA 12 build of torch, since no prebuilt flash-attn wheel exists for CUDA 13 yet, and `transformers` 4.56.x, as its remote code does not load on 5.x.
+
+[2026/06] **v3.0**: FP8 model support + the latest models. Run **DeepSeek-V3 (671B) on ~12GB** and **Qwen3-235B on ~3GB**, plus Qwen3, Llama 3.x/4, DeepSeek V2/V3, Phi-4, Gemma and more — all through a single `AutoModel`.
+
 [2024/08/20] v2.11.0: Support Qwen2.5
 
 [2024/08/18] v2.10.1 Support CPU inference. Support non sharded models. Thanks @NavodPeiris for the great work! 
@@ -57,7 +65,12 @@
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=lyogavin/airllm&type=Timeline)](https://star-history.com/#lyogavin/airllm&Timeline)
+<a href="https://star-history.com/#lyogavin/airllm&Timeline">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/star-history-dark.png">
+    <img alt="Star History Chart" src="assets/star-history.png">
+  </picture>
+</a>
 
 ## Table of Contents
 
@@ -65,8 +78,10 @@
 * [Model Compression](#model-compression---3x-inference-speed-up)
 * [Configurations](#configurations)
 * [Run on MacOS](#macos)
+* [Chat models and streaming](#chat-models-and-streaming-output)
 * [Example notebooks](#example-python-notebook)
 * [Supported Models](#supported-models)
+* [Training](#training)
 * [Acknowledgement](#acknowledgement)
 * [FAQ](#faq)
 
@@ -84,17 +99,23 @@ pip install airllm
 
 Then, initialize AirLLMLlama2, pass in the huggingface repo ID of the model being used, or the local path, and inference can be performed similar to a regular transformer model.
 
-(*You can also specify the path to save the splitted layered model through **layer_shards_saving_path** when init AirLLMLlama2.*
+(*You can also specify the path to save the split layered model through **layer_shards_saving_path** when init AirLLMLlama2.*
 
 ```python
 from airllm import AutoModel
 
 MAX_LENGTH = 128
-# could use hugging face model repo id:
-model = AutoModel.from_pretrained("garage-bAInd/Platypus2-70B-instruct")
+# just pass a hugging face repo id — works with almost any popular model:
+model = AutoModel.from_pretrained("Qwen/Qwen3-32B")
 
-# or use model's local path...
-#model = AutoModel.from_pretrained("/home/ubuntu/.cache/huggingface/hub/models--garage-bAInd--Platypus2-70B-instruct/snapshots/b585e74bcaae02e52665d9ac6d23f4d0dbc81a0f")
+# go bigger with the exact same one line:
+#model = AutoModel.from_pretrained("Qwen/Qwen3.8-27B")          # 27B dense VL, 3.33GB
+#model = AutoModel.from_pretrained("Qwen/Qwen3.8-Flash-Next")    # 125B MoE + 51B PLE, 5.95GB
+#model = AutoModel.from_pretrained("Qwen/Qwen3-235B-A22B")     # 235B, runs in ~3GB
+#model = AutoModel.from_pretrained("deepseek-ai/DeepSeek-V3")  # 671B, runs in ~12GB
+
+# or use a model's local path...
+#model = AutoModel.from_pretrained("/home/ubuntu/.cache/huggingface/hub/models--Qwen--Qwen3-32B/snapshots/...")
 
 input_text = [
         'What is the capital of United States?',
@@ -109,7 +130,7 @@ input_tokens = model.tokenizer(input_text,
     padding=False)
            
 generation_output = model.generate(
-    input_tokens['input_ids'].cuda(), 
+    input_tokens['input_ids'].to(model.device), 
     max_new_tokens=20,
     use_cache=True,
     return_dict_in_generate=True)
@@ -133,7 +154,7 @@ We just added model compression based on block-wise quantization-based model com
 #### How to enable model compression speed up:
 
 * Step 1. make sure you have [bitsandbytes](https://github.com/TimDettmers/bitsandbytes) installed by `pip install -U bitsandbytes `
-* Step 2. make sure airllm verion later than 2.0.0: `pip install -U airllm` 
+* Step 2. make sure airllm version later than 2.0.0: `pip install -U airllm` 
 * Step 3. when initialize the model, passing the argument compression ('4bit' or '8bit'):
 
 ```python
@@ -154,7 +175,7 @@ When initialize the model, we support the following configurations:
 
 * **compression**: supported options: 4bit, 8bit for 4-bit or 8-bit block-wise quantization, or by default None for no compression
 * **profiling_mode**: supported options: True to output time consumptions or by default False
-* **layer_shards_saving_path**: optionally another path to save the splitted model
+* **layer_shards_saving_path**: optionally another path to save the split model
 * **hf_token**: huggingface token can be provided here if downloading gated models like: *meta-llama/Llama-2-7b-hf*
 * **prefetching**: prefetching to overlap the model loading and compute. By default, turned on. For now, only AirLLMLlama2 supports this.
 * **delete_original**: if you don't have too much disk space, you can set delete_original to true to delete the original downloaded hugging face model, only keep the transformed one to save half of the disk space. 
@@ -166,8 +187,51 @@ Just install airllm and run the code the same as on linux. See more in [Quick St
 * make sure you installed [mlx](https://github.com/ml-explore/mlx?tab=readme-ov-file#installation) and torch
 * you probably need to install python native see more [here](https://stackoverflow.com/a/65432861/21230266)
 * only [Apple silicon](https://support.apple.com/en-us/HT211814) is supported
+* only Llama-style models (`LlamaForCausalLM`, `MistralForCausalLM`) run on macOS for now; other architectures raise an error before anything is downloaded
 
 Example [python notebook] (https://github.com/lyogavin/airllm/blob/main/air_llm/examples/run_on_macos.ipynb)
+
+
+## Chat Models and Streaming Output
+
+Chat / instruct models work the same way as base models, but they expect their own prompt format. Build the prompt with the tokenizer's chat template — that is also where a system prompt goes. Pass a `TextStreamer` to print the reply as it is generated, which is handy with AirLLM: every new token streams all layers from disk, so a reply can take a while.
+
+```python
+from airllm import AutoModel
+from transformers import TextStreamer
+
+model = AutoModel.from_pretrained("Qwen/Qwen2.5-7B-Instruct")
+
+messages = [
+    {"role": "system", "content": "You are a helpful assistant. Answer in one sentence."},
+    {"role": "user", "content": "What is the capital of United States?"},
+]
+
+inputs = model.tokenizer.apply_chat_template(
+    messages,
+    add_generation_prompt=True,
+    return_tensors="pt",
+    return_dict=True,
+).to(model.device)
+
+streamer = TextStreamer(model.tokenizer, skip_prompt=True, skip_special_tokens=True)
+
+generation_output = model.generate(
+    **inputs,
+    max_new_tokens=64,
+    use_cache=True,
+    streamer=streamer)
+```
+
+`generate` still returns the token ids, so for a multi-turn chat decode the new tokens and append them to `messages` as an `assistant` turn:
+
+```python
+reply = model.tokenizer.decode(generation_output[0][inputs['input_ids'].shape[1]:],
+                               skip_special_tokens=True)
+messages.append({"role": "assistant", "content": reply})
+```
+
+This example is for the default (PyTorch) backend. On macOS (MLX), `generate()` takes the input ids positionally, ignores `streamer` and returns the decoded text — see the [macOS notebook](https://github.com/lyogavin/airllm/blob/main/air_llm/examples/run_on_macos.ipynb).
 
 
 ## Example Python Notebook
@@ -197,7 +261,7 @@ input_tokens = model.tokenizer(input_text,
     max_length=MAX_LENGTH, 
     padding=True)
 generation_output = model.generate(
-    input_tokens['input_ids'].cuda(), 
+    input_tokens['input_ids'].to(model.device), 
     max_new_tokens=5,
     use_cache= True,
     return_dict_in_generate=True)
@@ -217,7 +281,7 @@ input_tokens = model.tokenizer(input_text,
     truncation=True, 
     max_length=MAX_LENGTH)
 generation_output = model.generate(
-    input_tokens['input_ids'].cuda(), 
+    input_tokens['input_ids'].to(model.device), 
     max_new_tokens=5,
     use_cache=True,
     return_dict_in_generate=True)
@@ -240,7 +304,7 @@ input_tokens = model.tokenizer(input_text,
     truncation=True, 
     max_length=MAX_LENGTH)
 generation_output = model.generate(
-    input_tokens['input_ids'].cuda(), 
+    input_tokens['input_ids'].to(model.device), 
     max_new_tokens=5,
     use_cache=True,
     return_dict_in_generate=True)
@@ -254,6 +318,109 @@ model.tokenizer.decode(generation_output.sequences[0])
 #### To request other model support: [here](https://docs.google.com/forms/d/e/1FAIpQLSe0Io9ANMT964Zi-OQOq1TJmnvP-G3_ZgQDhP7SatN0IEdbOg/viewform?usp=sf_link)
 
 
+
+## Supported Models
+
+AirLLM works out of the box with **virtually every popular open LLM** — just pass its Hugging Face ID to `AutoModel.from_pretrained(...)`. That covers all the major families:
+
+**Llama** (2 / 3 / 3.1 / 3.3 / 4) · **Qwen** (1 / 2 / 2.5 / 3 / 3.5 / 3.8, including MoE, Flash-Next, FP8, and native VL) · **DeepSeek** (V2 / V3 / R1) · **Mistral & Mixtral** · **Phi** · **Gemma** · **ChatGLM** · **Baichuan** · **InternLM** · **Yi** · **Kimi K3** — and most new models the day they're released.
+
+### Tiny GPU, huge models
+
+The trick: AirLLM only ever keeps **one layer on the GPU at a time**, so the VRAM you need depends on the model's layer size — not its total size. That's how a 671B model fits on a hobbyist card:
+
+| Model | Size | GPU VRAM |
+|---|---|---|
+| Qwen3 / Mistral / Phi (≈8B) | 8B | **~1–2 GB** |
+| Qwen3-30B / Mixtral (MoE) | 30–47B | **~1–3 GB** |
+| Qwen3.8-27B (dense VL) | 27B | **3.33 GB** |
+| Qwen3.8-Flash-Next (MoE + PLE) | ~180B | **5.95 GB** |
+| Qwen3-235B (MoE) | 235B | **~3 GB** |
+| Llama 3.x 70B (full precision) | 70B | **~4 GB** |
+| Llama 3.1 405B | 405B | **~8 GB** |
+| DeepSeek-V3 | **671B** | **~12 GB** |
+
+Same one line of code for all of them — no special setup.
+
+## Training
+
+AirLLM can fine-tune huge models on a small GPU. Frozen base weights stream from disk one decoder layer at a time; only the adapters stay resident. **Qwen3.8-Flash-Next (125B)** trains under **6GB**; **Qwen3.8-27B** trains in **~2GB** at seq 512.
+
+This is not Hugging Face Trainer / bitsandbytes QLoRA. Flash-Next needs a `transformers` build with in-tree `qwen4_exp` (`pip install git+https://github.com/huggingface/transformers.git` today).
+
+### 1. Prepare a dataset
+
+One JSON object per line (`.jsonl`). The usual field is `text` — next-token prediction over the whole string:
+
+```json
+{"text": "Your first training document. Can be a few sentences or a few paragraphs."}
+{"text": "Your second training document."}
+```
+
+Instruction pairs work too. Loss is applied on the completion only:
+
+```json
+{"prompt": "What is AirLLM?", "completion": "A library that runs and trains huge models on small VRAM."}
+{"instruction": "Translate to English", "input": "bonjour", "output": "hello"}
+```
+
+A `.txt` file is also fine: one example per blank-line-separated block. A two-line starter file lives at `air_llm/examples/sft_example.jsonl`.
+
+### 2. Run training
+
+From the repo root, point `--data` at your file:
+
+```bash
+python air_llm/examples/train_qwen38_flash_next_lora.py \
+  --data my_data.jsonl \
+  --seq-len 512 \
+  --epochs 1 \
+  --save-adapter qwen38-flash-next-lora.pt
+```
+
+For the 27B dense model:
+
+```bash
+python air_llm/examples/train_qwen38_lora.py \
+  --data my_data.jsonl \
+  --seq-len 512 \
+  --epochs 1 \
+  --save-adapter qwen38-27b-lora.pt
+```
+
+`--steps N` stops after N examples (useful for a smoke test). Omit `--data` and the script overfits a built-in snippet.
+
+### Python API
+
+```python
+from airllm import AirLLMLoRAQwen4Exp
+
+trainer = AirLLMLoRAQwen4Exp(
+    "Qwen/Qwen3.8-Flash-Next",
+    max_seq_len=512,
+    lora_r=16,
+    delete_original=True,
+)
+
+tok = trainer.tokenizer
+if tok.pad_token_id is None:
+    tok.pad_token = tok.eos_token
+
+encoded = tok(
+    "Your training text here.",
+    return_tensors="pt",
+    truncation=True,
+    max_length=512,
+)
+loss = trainer.train_step(
+    encoded["input_ids"].to(trainer.device),
+    attention_mask=encoded.get("attention_mask"),
+)
+print(loss)
+trainer.save_adapter("qwen38-flash-next-lora.pt")
+```
+
+`AirLLMLoRA` is the same API for `Qwen/Qwen3.8-27B`.
 
 ## Acknowledgement
 
@@ -329,19 +496,6 @@ BibTex entry:
 ```
 
 
-## Sponsors
-
-<a href="https://bloome.im/login?ref=G6BYnov0">
-  <img src="https://github.com/lyogavin/airllm/blob/main/assets/bloome.png?raw=true" alt="Bloome — Run AI Agent Teams in the Cloud" width="50%" />
-</a>
-
-### Run AI Agent Teams in the Cloud — Bloome
-
-Bloome is an AI-agent IM platform: build and run AI agent teams in the cloud with zero setup. Add a skill as an agent in a group chat, run it in one click from web or mobile, and share it with your team — think of it as a group chat where your AI assistants are teammates you can @mention and assign tasks to.
-
-👉 Try Bloome: https://bloome.im/login?ref=G6BYnov0
-
-
 ## Contribution 
 
 Welcomed contributions, ideas and discussions!
@@ -349,3 +503,9 @@ Welcomed contributions, ideas and discussions!
 If you find it useful, please ⭐ or buy me a coffee! 🙏
 
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://bmc.link/lyogavinQ)
+
+> [!WARNING]
+> **AirLLM has no official token or cryptocurrency.**
+> Any coin or token using the AirLLM name (including "$AIRLLM" on Solana / Pump.fun) was created by third parties without my involvement or endorsement. I don't promote or support these tokens, and I'll never ask you to buy one, connect a wallet, or "claim" rewards. Please be careful with anyone claiming otherwise.
+>
+> If you'd like to support AirLLM's development, the only official way is [Buy Me a Coffee](https://bmc.link/lyogavinQ).
